@@ -9,6 +9,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -58,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         layout.setBackgroundColor(0xFF070A12.toInt())
 
         val title = TextView(this)
-        title.text = "CHESS GM 3000 // OFFLINE BOT MODE"
+        title.text = "CHESS GM 3000 // ANDROID 17 READY"
         title.textSize = 18f
         title.setTextColor(0xFF00FF88.toInt())
         title.setPadding(0, 0, 0, 24)
@@ -117,9 +118,9 @@ class MainActivity : AppCompatActivity() {
             moveTaskToBack(true)
         }
     }
-}
-class ChessVisionService : Service() {
+} class ChessVisionService : Service() {
     companion object {
+        @Volatile
         var latestFrame: Bitmap? = null
     }
 
@@ -130,52 +131,74 @@ class ChessVisionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel("chess_gm", "Chess GM Vision", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
-            val notif = Notification.Builder(this, "chess_gm")
-                .setContentTitle("Chess GM 3000 активен")
-                .setSmallIcon(android.R.drawable.ic_menu_view)
-                .build()
-            startForeground(202, notif)
-        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel("chess_gm", "Chess GM Vision", NotificationManager.IMPORTANCE_LOW)
+                getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+                val notif = Notification.Builder(this, "chess_gm")
+                    .setContentTitle("Chess GM 3000 активен")
+                    .setSmallIcon(android.R.drawable.ic_menu_view)
+                    .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(202, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                } else {
+                    startForeground(202, notif)
+                }
+            }
 
-        val code = intent?.getIntExtra("code", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
-        @Suppress("DEPRECATION")
-        val data: Intent? = intent.getParcelableExtra("data")
-        if (data != null) {
-            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = mpm.getMediaProjection(code, data)
-            val dm = resources.displayMetrics
-            reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 2)
-            virtualDisplay = projection?.createVirtualDisplay(
-                "ChessCap", dm.widthPixels, dm.heightPixels, dm.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, null
-            )
-            reader?.setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                val planes = img.planes
-                val buf = planes[0].buffer
-                val pixelStride = planes[0].pixelStride
-                val rowStride = planes[0].rowStride
-                val rowPadding = rowStride - pixelStride * dm.widthPixels
-                val bmp = Bitmap.createBitmap(dm.widthPixels + rowPadding / pixelStride, dm.heightPixels, Bitmap.Config.ARGB_8888)
-                bmp.copyPixelsFromBuffer(buf)
-                img.close()
-                val cropped = Bitmap.createBitmap(bmp, 0, 0, dm.widthPixels, dm.heightPixels)
-                bmp.recycle()
-                latestFrame?.recycle()
-                latestFrame = cropped
-            }, Handler(Looper.getMainLooper()))
+            val code = intent?.getIntExtra("code", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
+            @Suppress("DEPRECATION")
+            val data: Intent? = intent.getParcelableExtra("data")
+            if (data != null) {
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val proj = mpm.getMediaProjection(code, data)
+                projection = proj
+
+                proj?.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        try { virtualDisplay?.release() } catch (e: Exception) {}
+                        try { reader?.close() } catch (e: Exception) {}
+                    }
+                }, Handler(Looper.getMainLooper()))
+
+                val dm = resources.displayMetrics
+                val w = dm.widthPixels
+                val h = dm.heightPixels
+                reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                virtualDisplay = proj?.createVirtualDisplay(
+                    "ChessCap", w, h, dm.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, null
+                )
+                reader?.setOnImageAvailableListener({ r ->
+                    try {
+                        val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        val planes = img.planes
+                        val buf = planes[0].buffer
+                        val pixelStride = planes[0].pixelStride
+                        val rowStride = planes[0].rowStride
+                        val rowPadding = rowStride - pixelStride * w
+                        val bmp = Bitmap.createBitmap(w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888)
+                        bmp.copyPixelsFromBuffer(buf)
+                        img.close()
+                        val cropped = Bitmap.createBitmap(bmp, 0, 0, w, h)
+                        bmp.recycle()
+                        val old = latestFrame
+                        latestFrame = cropped
+                        old?.recycle()
+                    } catch (e: Exception) {}
+                }, Handler(Looper.getMainLooper()))
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка экрана Android 17: " + e.message, Toast.LENGTH_LONG).show()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        virtualDisplay?.release()
-        reader?.close()
-        projection?.stop()
+        try { virtualDisplay?.release() } catch (e: Exception) {}
+        try { reader?.close() } catch (e: Exception) {}
+        try { projection?.stop() } catch (e: Exception) {}
     }
 } class ChessAccessibilityService : AccessibilityService() {
     companion object {
@@ -187,8 +210,6 @@ class ChessVisionService : Service() {
     private var boardOverlay: View? = null
     private val handler = Handler(Looper.getMainLooper())
 
-    private var boardX = 60
-    private var boardY = 420
     private var boardSize = 960
     private var boardLocked = false
     private var playAsWhite = true
@@ -255,8 +276,6 @@ class ChessVisionService : Service() {
         val wManager = wm ?: return
         val dm = resources.displayMetrics
         boardSize = (dm.widthPixels * 0.92).toInt()
-        boardX = ((dm.widthPixels - boardSize) * 0.5).toInt()
-        boardY = ((dm.heightPixels - boardSize) * 0.48).toInt()
 
         val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -271,17 +290,17 @@ class ChessVisionService : Service() {
             PixelFormat.TRANSLUCENT
         )
         gridParams.gravity = Gravity.TOP or Gravity.START
-        gridParams.x = boardX
-        gridParams.y = boardY
+        gridParams.x = ((dm.widthPixels - boardSize) * 0.5).toInt()
+        gridParams.y = ((dm.heightPixels - boardSize) * 0.48).toInt()
 
         val gridView = object : View(this) {
             val linePaint = Paint().apply {
-                color = Color.argb(180, 0, 255, 136)
+                color = Color.argb(190, 0, 255, 136)
                 strokeWidth = 3f
                 style = Paint.Style.STROKE
             }
             val arrowPaint = Paint().apply {
-                color = Color.argb(230, 0, 240, 255)
+                color = Color.argb(235, 0, 240, 255)
                 strokeWidth = 14f
                 strokeCap = Paint.Cap.ROUND
                 style = Paint.Style.STROKE
@@ -329,10 +348,8 @@ class ChessVisionService : Service() {
                 if (e.action == MotionEvent.ACTION_DOWN) {
                     ix = gridParams.x; iy = gridParams.y; tx = e.rawX; ty = e.rawY
                 } else if (e.action == MotionEvent.ACTION_MOVE) {
-                    boardX = ix + (e.rawX - tx).toInt()
-                    boardY = iy + (e.rawY - ty).toInt()
-                    gridParams.x = boardX
-                    gridParams.y = boardY
+                    gridParams.x = ix + (e.rawX - tx).toInt()
+                    gridParams.y = iy + (e.rawY - ty).toInt()
                     wManager.updateViewLayout(gridView, gridParams)
                 }
             }
@@ -362,7 +379,7 @@ class ChessVisionService : Service() {
         panel.setPadding(16, 10, 16, 10)
 
         val statusTv = TextView(this)
-        statusTv.text = "Наведи сетку на доску, выбери свой цвет и жми «Старт»"
+        statusTv.text = "Наведи сетку на доску и жми «Старт»"
         statusTv.textSize = 11f
         statusTv.setTextColor(0xFF00F0FF.toInt())
 
@@ -381,7 +398,7 @@ class ChessVisionService : Service() {
                 resetStartingBoard()
                 captureCellBaseline()
                 if (playAsWhite) {
-                    statusTv.text = "GM 3000 (Белые): Делаю первый ход..."
+                    statusTv.text = "GM 3000 (Белые): Делаю ход..."
                     computeAndMakeGrandmasterMove(statusTv)
                 } else {
                     statusTv.text = "GM 3000 (Чёрные): Жду ход бота..."
@@ -411,7 +428,8 @@ class ChessVisionService : Service() {
         btnForce.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         btnForce.setOnClickListener {
             if (!isThinking) {
-                detectOpponentMoveFromScreen()
+                val saw = detectOpponentMoveFromScreen()
+                statusTv.text = if (saw) "Вижу ход бота -> Думаю..." else "Считаю ход..."
                 computeAndMakeGrandmasterMove(statusTv)
             }
         }
@@ -437,13 +455,22 @@ class ChessVisionService : Service() {
         panel.addView(row)
         wManager.addView(panel, pParams)
         panelView = panel
-    } private fun captureCellBaseline() {
+    } private fun getExactBoardRect(): IntArray {
+        val gv = boardOverlay ?: return intArrayOf(60, 420, 960)
+        val loc = IntArray(2)
+        gv.getLocationOnScreen(loc)
+        return intArrayOf(loc[0], loc[1], gv.width)
+    }
+
+    private fun captureCellBaseline() {
         val bmp = ChessVisionService.latestFrame ?: return
-        val cell = boardSize / 8f
+        val rect = getExactBoardRect()
+        val bx = rect[0]; val by = rect[1]; val bSize = rect[2].toFloat()
+        val cell = bSize / 8f
         for (r in 0..7) {
             for (c in 0..7) {
-                val cx = (boardX + (c + 0.5f) * cell).toInt().coerceIn(0, bmp.width - 1)
-                val cy = (boardY + (r + 0.5f) * cell).toInt().coerceIn(0, bmp.height - 1)
+                val cx = (bx + (c + 0.5f) * cell).toInt().coerceIn(0, bmp.width - 1)
+                val cy = (by + (r + 0.5f) * cell).toInt().coerceIn(0, bmp.height - 1)
                 val px = bmp.getPixel(cx, cy)
                 prevCellLums[r][c] = (Color.red(px) * 0.3f + Color.green(px) * 0.59f + Color.blue(px) * 0.11f)
             }
@@ -452,17 +479,19 @@ class ChessVisionService : Service() {
 
     private fun detectOpponentMoveFromScreen(): Boolean {
         val bmp = ChessVisionService.latestFrame ?: return false
-        val cell = boardSize / 8f
+        val rect = getExactBoardRect()
+        val bx = rect[0]; val by = rect[1]; val bSize = rect[2].toFloat()
+        val cell = bSize / 8f
         val changed = mutableListOf<Triple<Int, Int, Float>>()
 
         for (r in 0..7) {
             for (c in 0..7) {
-                val cx = (boardX + (c + 0.5f) * cell).toInt().coerceIn(0, bmp.width - 1)
-                val cy = (boardY + (r + 0.5f) * cell).toInt().coerceIn(0, bmp.height - 1)
+                val cx = (bx + (c + 0.5f) * cell).toInt().coerceIn(0, bmp.width - 1)
+                val cy = (by + (r + 0.5f) * cell).toInt().coerceIn(0, bmp.height - 1)
                 val px = bmp.getPixel(cx, cy)
                 val lum = (Color.red(px) * 0.3f + Color.green(px) * 0.59f + Color.blue(px) * 0.11f)
                 val diff = abs(lum - prevCellLums[r][c])
-                if (diff > 14f) {
+                if (diff > 12f) {
                     changed.add(Triple(r, c, diff))
                 }
             }
@@ -527,15 +556,14 @@ class ChessVisionService : Service() {
                 if (!boardLocked) return
                 if (!isThinking) {
                     if (detectOpponentMoveFromScreen()) {
+                        statusTv.text = "Бот походил -> Думаю..."
                         computeAndMakeGrandmasterMove(statusTv)
                     }
                 }
                 handler.postDelayed(this, 1000L)
             }
         }, 1200L)
-    }
-
-    private fun computeAndMakeGrandmasterMove(statusTv: TextView) {
+    } private fun computeAndMakeGrandmasterMove(statusTv: TextView) {
         if (isThinking) return
         isThinking = true
         val fen = buildFEN()
@@ -544,24 +572,46 @@ class ChessVisionService : Service() {
             var bestMoveUci = ""
             var evalText = "GM 3000+"
             try {
-                val encodedFen = URLEncoder.encode(fen, "UTF-8")
-                val lichessBase = String(Base64.decode("aHR0cHM6Ly9saWNoZXNzLm9yZy9hcGkvY2xvdWQtZXZhbD9mZW49", Base64.DEFAULT))
-                val url = URL(lichessBase + encodedFen + "&multiPv=1")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "GET"
-                conn.connectTimeout = 4000
-                conn.readTimeout = 5000
-                if (conn.responseCode == 200) {
+                val stockfishUrl = String(Base64.decode("aHR0cHM6Ly9jaGVzcy1hcGkuY29tL3Yx", Base64.DEFAULT))
+                val conn = URL(stockfishUrl).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("User-Agent", "ChessGM3000/1.0")
+                conn.doOutput = true
+                conn.connectTimeout = 4500
+                conn.readTimeout = 5500
+                val req = JSONObject()
+                req.put("fen", fen)
+                req.put("depth", 14)
+                val os = conn.outputStream
+                os.write(req.toString().toByteArray())
+                os.close()
+                if (conn.responseCode in 200..299) {
                     val resp = JSONObject(conn.inputStream.bufferedReader().readText())
-                    val pvs = resp.optJSONArray("pvs")
-                    if (pvs != null && pvs.length() > 0) {
-                        val moves = pvs.getJSONObject(0).optString("moves", "")
-                        bestMoveUci = moves.split(" ").firstOrNull() ?: ""
-                        val cp = pvs.getJSONObject(0).optInt("cp", 0)
-                        evalText = String.format("Оценка: %+.1f", cp / 100.0)
-                    }
+                    bestMoveUci = resp.optString("move", "")
+                    val ev = resp.optDouble("eval", 0.0)
+                    evalText = String.format("%+.1f", ev)
                 }
             } catch (e: Exception) {}
+
+            if (bestMoveUci.length < 4) {
+                try {
+                    val encodedFen = URLEncoder.encode(fen, "UTF-8")
+                    val lichessBase = String(Base64.decode("aHR0cHM6Ly9saWNoZXNzLm9yZy9hcGkvY2xvdWQtZXZhbD9mZW49", Base64.DEFAULT))
+                    val conn2 = URL(lichessBase + encodedFen + "&multiPv=1").openConnection() as HttpURLConnection
+                    conn2.requestMethod = "GET"
+                    conn2.setRequestProperty("User-Agent", "ChessGM3000/1.0")
+                    conn2.connectTimeout = 4000
+                    conn2.readTimeout = 5000
+                    if (conn2.responseCode == 200) {
+                        val resp2 = JSONObject(conn2.inputStream.bufferedReader().readText())
+                        val pvs = resp2.optJSONArray("pvs")
+                        if (pvs != null && pvs.length() > 0) {
+                            bestMoveUci = pvs.getJSONObject(0).optString("moves", "").split(" ").firstOrNull() ?: ""
+                        }
+                    }
+                } catch (e: Exception) {}
+            }
 
             if (bestMoveUci.length < 4) {
                 try {
@@ -573,17 +623,17 @@ class ChessVisionService : Service() {
                     val msgs = JSONArray()
                     val m = JSONObject()
                     m.put("role", "user")
-                    m.put("content", "You are a 3000 ELO Chess Grandmaster. FEN: $fen. Reply ONLY with one best legal UCI move (e.g. e2e4 or g1f3).")
+                    m.put("content", "You are a 3000 ELO Chess Grandmaster. FEN: " + fen + ". Reply ONLY with one valid legal UCI move like e2e4 or g1f3, nothing else.")
                     msgs.put(m)
                     body.put("messages", msgs)
-                    val c2 = URL(apiUrl).openConnection() as HttpURLConnection
-                    c2.requestMethod = "POST"
-                    c2.setRequestProperty("Authorization", "Bearer $key")
-                    c2.setRequestProperty("Content-Type", "application/json")
-                    c2.doOutput = true
-                    c2.outputStream.use { it.write(body.toString().toByteArray()) }
-                    val r2 = JSONObject(c2.inputStream.bufferedReader().readText())
-                    bestMoveUci = r2.getJSONArray("choices").getJSONObject(0)
+                    val c3 = URL(apiUrl).openConnection() as HttpURLConnection
+                    c3.requestMethod = "POST"
+                    c3.setRequestProperty("Authorization", "Bearer " + key)
+                    c3.setRequestProperty("Content-Type", "application/json")
+                    c3.doOutput = true
+                    c3.outputStream.use { it.write(body.toString().toByteArray()) }
+                    val r3 = JSONObject(c3.inputStream.bufferedReader().readText())
+                    bestMoveUci = r3.getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content").trim().take(4)
                 } catch (ex: Exception) {}
             }
@@ -606,12 +656,12 @@ class ChessVisionService : Service() {
 
                     handler.post {
                         boardOverlay?.invalidate()
-                        statusTv.text = "GM 3000: $bestMoveUci ($evalText)"
+                        statusTv.text = "GM 3000: " + bestMoveUci + " (" + evalText + ")"
                         performTwoTapMove(r1, c1, r2, c2) {
                             handler.postDelayed({
                                 captureCellBaseline()
                                 isThinking = false
-                            }, 750L)
+                            }, 800L)
                         }
                     }
                     return@Thread
@@ -620,31 +670,34 @@ class ChessVisionService : Service() {
 
             handler.post {
                 isThinking = false
-                statusTv.text = "Жду ход бота (или нажми «Ход ИИ»)"
+                statusTv.text = "Нет ответа (проверь интернет или жми «Ход ИИ»)"
             }
         }.start()
     }
 
     private fun performTwoTapMove(r1: Int, c1: Int, r2: Int, c2: Int, onDone: () -> Unit) {
-        val cell = boardSize / 8f
-        val x1 = boardX + (c1 + 0.5f) * cell
-        val y1 = boardY + (r1 + 0.5f) * cell
-        val x2 = boardX + (c2 + 0.5f) * cell
-        val y2 = boardY + (r2 + 0.5f) * cell
+        val rect = getExactBoardRect()
+        val bx = rect[0]; val by = rect[1]; val bSize = rect[2].toFloat()
+        val cell = bSize / 8f
+
+        val x1 = bx + (c1 + 0.5f) * cell
+        val y1 = by + (r1 + 0.5f) * cell
+        val x2 = bx + (c2 + 0.5f) * cell
+        val y2 = by + (r2 + 0.5f) * cell
 
         val p1 = Path(); p1.moveTo(x1, y1)
-        val g1 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p1, 0, 50L)).build()
+        val g1 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p1, 0, 55L)).build()
 
         dispatchGesture(g1, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 handler.postDelayed({
                     val p2 = Path(); p2.moveTo(x2, y2)
-                    val g2 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p2, 0, 50L)).build()
+                    val g2 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p2, 0, 55L)).build()
                     dispatchGesture(g2, object : GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) { onDone() }
                         override fun onCancelled(gestureDescription: GestureDescription?) { onDone() }
                     }, null)
-                }, 140L)
+                }, 150L)
             }
             override fun onCancelled(gestureDescription: GestureDescription?) { onDone() }
         }, null)
