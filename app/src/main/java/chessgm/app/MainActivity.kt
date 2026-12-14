@@ -44,6 +44,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -57,8 +58,8 @@ class MainActivity : AppCompatActivity() {
         layout.setBackgroundColor(0xFF070A12.toInt())
 
         val title = TextView(this)
-        title.text = "CHESS GM 3000 // OFFLINE OPPONENT"
-        title.textSize = 19f
+        title.text = "CHESS GM 3000 // OFFLINE BOT MODE"
+        title.textSize = 18f
         title.setTextColor(0xFF00FF88.toInt())
         title.setPadding(0, 0, 0, 24)
 
@@ -116,7 +117,8 @@ class MainActivity : AppCompatActivity() {
             moveTaskToBack(true)
         }
     }
-}class ChessVisionService : Service() {
+}
+class ChessVisionService : Service() {
     companion object {
         var latestFrame: Bitmap? = null
     }
@@ -189,7 +191,7 @@ class MainActivity : AppCompatActivity() {
     private var boardY = 420
     private var boardSize = 960
     private var boardLocked = false
-    private var aiPlaysBlack = true
+    private var playAsWhite = true
     private var isThinking = false
 
     private var board = Array(8) { CharArray(8) { '.' } }
@@ -215,16 +217,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetStartingBoard() {
-        val init = arrayOf(
-            "rnbqkbnr",
-            "pppppppp",
-            "........",
-            "........",
-            "........",
-            "........",
-            "PPPPPPPP",
-            "RNBQKBNR"
-        )
+        val init = if (playAsWhite) {
+            arrayOf(
+                "rnbqkbnr",
+                "pppppppp",
+                "........",
+                "........",
+                "........",
+                "........",
+                "PPPPPPPP",
+                "RNBQKBNR"
+            )
+        } else {
+            arrayOf(
+                "RNBKQBNR",
+                "PPPPPPPP",
+                "........",
+                "........",
+                "........",
+                "........",
+                "pppppppp",
+                "rnbkqbnr"
+            )
+        }
         for (r in 0..7) {
             for (c in 0..7) {
                 board[r][c] = init[r][c]
@@ -266,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                 style = Paint.Style.STROKE
             }
             val arrowPaint = Paint().apply {
-                color = Color.argb(225, 0, 240, 255)
+                color = Color.argb(230, 0, 240, 255)
                 strokeWidth = 14f
                 strokeCap = Paint.Cap.ROUND
                 style = Paint.Style.STROKE
@@ -347,7 +362,7 @@ class MainActivity : AppCompatActivity() {
         panel.setPadding(16, 10, 16, 10)
 
         val statusTv = TextView(this)
-        statusTv.text = "GM 3000: Подгони сетку под доску и жми «Старт»"
+        statusTv.text = "Наведи сетку на доску, выбери свой цвет и жми «Старт»"
         statusTv.textSize = 11f
         statusTv.setTextColor(0xFF00F0FF.toInt())
 
@@ -365,8 +380,12 @@ class MainActivity : AppCompatActivity() {
                 gridParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 resetStartingBoard()
                 captureCellBaseline()
-                statusTv.text = if (aiPlaysBlack) "GM 3000 (Чёрные): Жду твой ход..." else "GM 3000 (Белые): Думаю..."
-                if (!aiPlaysBlack) computeAndMakeGrandmasterMove(statusTv)
+                if (playAsWhite) {
+                    statusTv.text = "GM 3000 (Белые): Делаю первый ход..."
+                    computeAndMakeGrandmasterMove(statusTv)
+                } else {
+                    statusTv.text = "GM 3000 (Чёрные): Жду ход бота..."
+                }
                 startAutoWatcher(statusTv)
             } else {
                 btnLock.text = "Старт"
@@ -378,12 +397,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnSide = Button(this)
-        btnSide.text = "ИИ: Чёрн"
+        btnSide.text = "Я: Белые"
         btnSide.textSize = 11f
         btnSide.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         btnSide.setOnClickListener {
-            aiPlaysBlack = !aiPlaysBlack
-            btnSide.text = if (aiPlaysBlack) "ИИ: Чёрн" else "ИИ: Белые"
+            playAsWhite = !playAsWhite
+            btnSide.text = if (playAsWhite) "Я: Белые" else "Я: Чёрн"
         }
 
         val btnForce = Button(this)
@@ -392,7 +411,7 @@ class MainActivity : AppCompatActivity() {
         btnForce.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         btnForce.setOnClickListener {
             if (!isThinking) {
-                detectHumanMoveFromScreen()
+                detectOpponentMoveFromScreen()
                 computeAndMakeGrandmasterMove(statusTv)
             }
         }
@@ -418,7 +437,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(row)
         wManager.addView(panel, pParams)
         panelView = panel
-    }private fun captureCellBaseline() {
+    } private fun captureCellBaseline() {
         val bmp = ChessVisionService.latestFrame ?: return
         val cell = boardSize / 8f
         for (r in 0..7) {
@@ -431,7 +450,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun detectHumanMoveFromScreen(): Boolean {
+    private fun detectOpponentMoveFromScreen(): Boolean {
         val bmp = ChessVisionService.latestFrame ?: return false
         val cell = boardSize / 8f
         val changed = mutableListOf<Triple<Int, Int, Float>>()
@@ -443,7 +462,7 @@ class MainActivity : AppCompatActivity() {
                 val px = bmp.getPixel(cx, cy)
                 val lum = (Color.red(px) * 0.3f + Color.green(px) * 0.59f + Color.blue(px) * 0.11f)
                 val diff = abs(lum - prevCellLums[r][c])
-                if (diff > 18f) {
+                if (diff > 14f) {
                     changed.add(Triple(r, c, diff))
                 }
             }
@@ -456,15 +475,15 @@ class MainActivity : AppCompatActivity() {
 
         val c1 = board[p1.first][p1.second]
         val c2 = board[p2.first][p2.second]
-        val humanIsWhite = aiPlaysBlack
+        val oppIsWhite = !playAsWhite
 
-        val p1IsHuman = if (humanIsWhite) c1.isUpperCase() else c1.isLowerCase()
-        val p2IsHuman = if (humanIsWhite) c2.isUpperCase() else c2.isLowerCase()
+        val p1IsOpp = if (oppIsWhite) c1.isUpperCase() else c1.isLowerCase()
+        val p2IsOpp = if (oppIsWhite) c2.isUpperCase() else c2.isLowerCase()
 
-        if (p1IsHuman && !p2IsHuman) {
+        if (p1IsOpp && !p2IsOpp) {
             applyMoveOnInternalBoard(p1.first, p1.second, p2.first, p2.second)
             return true
-        } else if (p2IsHuman && !p1IsHuman) {
+        } else if (p2IsOpp && !p1IsOpp) {
             applyMoveOnInternalBoard(p2.first, p2.second, p1.first, p1.second)
             return true
         }
@@ -474,16 +493,20 @@ class MainActivity : AppCompatActivity() {
     private fun applyMoveOnInternalBoard(r1: Int, c1: Int, r2: Int, c2: Int) {
         val piece = board[r1][c1]
         board[r1][c1] = '.'
-        if (piece == 'P' && r2 == 0) board[r2][c2] = 'Q'
-        else if (piece == 'p' && r2 == 7) board[r2][c2] = 'q'
+        val lastRow = if (playAsWhite) 0 else 7
+        val firstRow = if (playAsWhite) 7 else 0
+        if (piece == 'P' && r2 == lastRow) board[r2][c2] = 'Q'
+        else if (piece == 'p' && r2 == firstRow) board[r2][c2] = 'q'
         else board[r2][c2] = piece
     }
 
     private fun buildFEN(): String {
         val sb = StringBuilder()
-        for (r in 0..7) {
+        for (idx in 0..7) {
+            val r = if (playAsWhite) idx else (7 - idx)
             var empty = 0
-            for (c in 0..7) {
+            for (cIdx in 0..7) {
+                val c = if (playAsWhite) cIdx else (7 - cIdx)
                 val ch = board[r][c]
                 if (ch == '.') empty++
                 else {
@@ -492,9 +515,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (empty > 0) sb.append(empty)
-            if (r < 7) sb.append('/')
+            if (idx < 7) sb.append('/')
         }
-        sb.append(if (aiPlaysBlack) " b KQkq - 0 1" else " w KQkq - 0 1")
+        sb.append(if (playAsWhite) " w KQkq - 0 1" else " b KQkq - 0 1")
         return sb.toString()
     }
 
@@ -503,11 +526,11 @@ class MainActivity : AppCompatActivity() {
             override fun run() {
                 if (!boardLocked) return
                 if (!isThinking) {
-                    if (detectHumanMoveFromScreen()) {
+                    if (detectOpponentMoveFromScreen()) {
                         computeAndMakeGrandmasterMove(statusTv)
                     }
                 }
-                handler.postDelayed(this, 1100L)
+                handler.postDelayed(this, 1000L)
             }
         }, 1200L)
     }
@@ -519,29 +542,28 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             var bestMoveUci = ""
-            var evalText = "3000+ ELO"
+            var evalText = "GM 3000+"
             try {
-                val chessApiUrl = String(Base64.decode("aHR0cHM6Ly9jaGVzcy1hcGkuY29tL3Yx", Base64.DEFAULT))
-                val url = URL(chessApiUrl)
+                val encodedFen = URLEncoder.encode(fen, "UTF-8")
+                val lichessBase = String(Base64.decode("aHR0cHM6Ly9saWNoZXNzLm9yZy9hcGkvY2xvdWQtZXZhbD9mZW49", Base64.DEFAULT))
+                val url = URL(lichessBase + encodedFen + "&multiPv=1")
                 val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.doOutput = true
-                conn.connectTimeout = 5000
-                conn.readTimeout = 6000
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 4000
+                conn.readTimeout = 5000
+                if (conn.responseCode == 200) {
+                    val resp = JSONObject(conn.inputStream.bufferedReader().readText())
+                    val pvs = resp.optJSONArray("pvs")
+                    if (pvs != null && pvs.length() > 0) {
+                        val moves = pvs.getJSONObject(0).optString("moves", "")
+                        bestMoveUci = moves.split(" ").firstOrNull() ?: ""
+                        val cp = pvs.getJSONObject(0).optInt("cp", 0)
+                        evalText = String.format("Оценка: %+.1f", cp / 100.0)
+                    }
+                }
+            } catch (e: Exception) {}
 
-                val reqJson = JSONObject()
-                reqJson.put("fen", fen)
-                reqJson.put("depth", 15)
-                val out = conn.outputStream
-                out.write(reqJson.toString().toByteArray())
-                out.close()
-
-                val resp = JSONObject(conn.inputStream.bufferedReader().readText())
-                bestMoveUci = resp.optString("move", "")
-                val ev = resp.optDouble("eval", 0.0)
-                evalText = String.format("Оценка: %+.1f", ev)
-            } catch (e: Exception) {
+            if (bestMoveUci.length < 4) {
                 try {
                     val apiUrl = String(Base64.decode("aHR0cHM6Ly9nZW4ucG9sbGluYXRpb25zLmFpL3YxL2NoYXQvY29tcGxldGlvbnM=", Base64.DEFAULT))
                     val key = "sk_qwKV6FlQMuxpw187l4w9dZsXyCjCezyA"
@@ -551,7 +573,7 @@ class MainActivity : AppCompatActivity() {
                     val msgs = JSONArray()
                     val m = JSONObject()
                     m.put("role", "user")
-                    m.put("content", "You are a 3000 ELO Chess Grandmaster. FEN: $fen. Reply ONLY with the single best legal UCI move like e7e5 or g8f6, nothing else.")
+                    m.put("content", "You are a 3000 ELO Chess Grandmaster. FEN: $fen. Reply ONLY with one best legal UCI move (e.g. e2e4 or g1f3).")
                     msgs.put(m)
                     body.put("messages", msgs)
                     val c2 = URL(apiUrl).openConnection() as HttpURLConnection
@@ -567,10 +589,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (bestMoveUci.length >= 4) {
-                val c1 = bestMoveUci[0] - 'a'
-                val r1 = 8 - (bestMoveUci[1] - '0')
-                val c2 = bestMoveUci[2] - 'a'
-                val r2 = 8 - (bestMoveUci[3] - '0')
+                val fileCol = bestMoveUci[0] - 'a'
+                val rankRow = 8 - (bestMoveUci[1] - '0')
+                val fileCol2 = bestMoveUci[2] - 'a'
+                val rankRow2 = 8 - (bestMoveUci[3] - '0')
+
+                val r1 = if (playAsWhite) rankRow else (7 - rankRow)
+                val c1 = if (playAsWhite) fileCol else (7 - fileCol)
+                val r2 = if (playAsWhite) rankRow2 else (7 - rankRow2)
+                val c2 = if (playAsWhite) fileCol2 else (7 - fileCol2)
 
                 if (r1 in 0..7 && c1 in 0..7 && r2 in 0..7 && c2 in 0..7) {
                     applyMoveOnInternalBoard(r1, c1, r2, c2)
@@ -579,12 +606,12 @@ class MainActivity : AppCompatActivity() {
 
                     handler.post {
                         boardOverlay?.invalidate()
-                        statusTv.text = "GM 3000 походил: $bestMoveUci ($evalText)"
-                        performChessDrag(r1, c1, r2, c2) {
+                        statusTv.text = "GM 3000: $bestMoveUci ($evalText)"
+                        performTwoTapMove(r1, c1, r2, c2) {
                             handler.postDelayed({
                                 captureCellBaseline()
                                 isThinking = false
-                            }, 550L)
+                            }, 750L)
                         }
                     }
                     return@Thread
@@ -593,28 +620,32 @@ class MainActivity : AppCompatActivity() {
 
             handler.post {
                 isThinking = false
-                statusTv.text = "GM 3000: Сделай ход и нажми «Ход ИИ»"
+                statusTv.text = "Жду ход бота (или нажми «Ход ИИ»)"
             }
         }.start()
     }
 
-    private fun performChessDrag(r1: Int, c1: Int, r2: Int, c2: Int, onDone: () -> Unit) {
+    private fun performTwoTapMove(r1: Int, c1: Int, r2: Int, c2: Int, onDone: () -> Unit) {
         val cell = boardSize / 8f
         val x1 = boardX + (c1 + 0.5f) * cell
         val y1 = boardY + (r1 + 0.5f) * cell
         val x2 = boardX + (c2 + 0.5f) * cell
         val y2 = boardY + (r2 + 0.5f) * cell
 
-        val path = Path()
-        path.moveTo(x1, y1)
-        path.lineTo(x2, y2)
+        val p1 = Path(); p1.moveTo(x1, y1)
+        val g1 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p1, 0, 50L)).build()
 
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 220L))
-            .build()
-
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) { onDone() }
+        dispatchGesture(g1, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                handler.postDelayed({
+                    val p2 = Path(); p2.moveTo(x2, y2)
+                    val g2 = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p2, 0, 50L)).build()
+                    dispatchGesture(g2, object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) { onDone() }
+                        override fun onCancelled(gestureDescription: GestureDescription?) { onDone() }
+                    }, null)
+                }, 140L)
+            }
             override fun onCancelled(gestureDescription: GestureDescription?) { onDone() }
         }, null)
     }
